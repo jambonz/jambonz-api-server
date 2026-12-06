@@ -7,6 +7,8 @@ const request = createClient({
 });
 const theOneAndOnlyServiceProviderSid = '2708b1b3-2736-40ea-b502-c53d8396247f';
 const {createApiKey} = require('./utils');
+const {promisePool} = require('../lib/db');
+const jwtLib = require('jsonwebtoken');
 
 const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -60,6 +62,22 @@ test('webapp tests', async(t) => {
     const {user_sid, account_sid, jwt} = result.body;
     let authUser = {bearer: jwt};
 
+    /* the server chooses the activation code it mails; the client's is discarded */
+    let [codeRows] = await promisePool.query('SELECT email_activation_code FROM users WHERE user_sid = ?', [user_sid]);
+    const serverCode = codeRows[0].email_activation_code;
+    t.ok(/^\d{6}$/.test(serverCode) && serverCode !== code, 'the server chose the email activation code');
+    result = await request.put(`/ActivationCode/${code}`, {
+      resolveWithFullResponse: true,
+      auth: authUser,
+      simple: false,
+      json: true,
+      body: {
+        user_sid,
+        type: 'email'
+      }
+    });
+    t.ok(result.statusCode === 400, 'a client-chosen activation code does not validate the email');
+
     /* invalid code */
     result = await request.put('/ActivationCode/38383', {
       resolveWithFullResponse: true,
@@ -75,7 +93,7 @@ test('webapp tests', async(t) => {
     t.ok(result.statusCode === 400, 'fails to validate email with invalid code');
 
     /* invalid user */
-    result = await request.put(`/ActivationCode/${code}`, {
+    result = await request.put(`/ActivationCode/${serverCode}`, {
       resolveWithFullResponse: true,
       auth: authUser,
       simple: false,
@@ -89,7 +107,7 @@ test('webapp tests', async(t) => {
     t.ok(result.statusCode === 400, 'fails to validate email with invalid user');
 
     /* successfully validate the password */
-    result = await request.put(`/ActivationCode/${code}`, {
+    result = await request.put(`/ActivationCode/${serverCode}`, {
       resolveWithFullResponse: true,
       auth: authUser,
       json: true,
@@ -157,8 +175,21 @@ test('webapp tests', async(t) => {
     });
     t.ok(result.statusCode === 204, 'successfully added a phone validation code');
 
-    /* successfully validate the code */
     result = await request.put('/ActivationCode/12389', {
+      resolveWithFullResponse: true,
+      auth: authUser,
+      simple: false,
+      json: true,
+      body: {
+        user_sid,
+        type: 'phone'
+      }
+    });
+    t.ok(result.statusCode === 400, 'a client-chosen phone code does not validate the phone');
+    [codeRows] = await promisePool.query('SELECT phone_activation_code FROM users WHERE user_sid = ?', [user_sid]);
+
+    /* successfully validate the code */
+    result = await request.put(`/ActivationCode/${codeRows[0].phone_activation_code}`, {
       resolveWithFullResponse: true,
       auth: authUser,
       json: true,
@@ -241,14 +272,13 @@ test('webapp tests', async(t) => {
       t.ok(result.statusCode === 200 && result.body.available === false, 'indicates when subdomain is not available');
     }
 
-    /* retrieve test number and app for a service provider */
+    /* the unauthenticated AccountTest route is gone */
     result = await request.get(`/AccountTest/${theOneAndOnlyServiceProviderSid}`, {
       resolveWithFullResponse: true,
+      simple: false,
       json: true,
     });
-    //console.log(JSON.stringify(result.body));
-    t.ok(result.statusCode === 200 && 
-      result.body.phonenumbers.length === 1 && result.body.applications.length === 1, 'retrieves test number and application');
+    t.ok(result.statusCode === 401, 'AccountTest is no longer reachable without authentication');
 
     /* try to update user name passing an invalid uuid */
     try {
@@ -373,6 +403,83 @@ test('webapp tests', async(t) => {
     });
     //console.log(result.body);
     t.ok(result.statusCode === 200 && result.body.user_sid === user_sid, 'successfully signed in again');  
+    const signedIn = result;
+
+    /* forgot-password gives an unknown address the same 204 as a known one */
+    result = await request.post('/forgot-password', {
+      resolveWithFullResponse: true, json: true, simple: false,
+      body: {email: 'nobody-here@example.com'}
+    });
+    t.ok(result.statusCode === 204, 'forgot-password with an unknown email returns 204');
+
+    /* a reset link may be exchanged for a token a bounded number of times, and
+       that token can only finish the reset */
+    const {cacheClient} = require('../lib/helpers');
+    const resetLink = 'test-reset-link-0001';
+    await cacheClient.set({redisKey: `reset-link:${resetLink}`, value: user_sid, time: 900});
+    let resetToken;
+    for (let i = 0; i < 3; i++) {
+      result = await request.post('/signin', {
+        resolveWithFullResponse: true, json: true, simple: false,
+        body: {link: resetLink}
+      });
+      if (result.statusCode === 200) resetToken = result.body.jwt;
+    }
+    t.ok(result.statusCode === 200 && jwtLib.decode(resetToken).reset === true,
+      'a reset link signs in up to 3 times and the token carries the reset claim');
+    result = await request.post('/signin', {
+      resolveWithFullResponse: true, json: true, simple: false,
+      body: {link: resetLink}
+    });
+    t.ok(result.statusCode === 403, 'a reset link is refused after 3 exchanges');
+    result = await request.get(`/Accounts/${account_sid}`, {
+      resolveWithFullResponse: true, json: true, simple: false,
+      auth: {bearer: resetToken}
+    });
+    t.ok(result.statusCode === 403, 'a reset token cannot be used as an ordinary session');
+    result = await request.get('/Users/me', {
+      resolveWithFullResponse: true, json: true, simple: false,
+      auth: {bearer: resetToken}
+    });
+    t.ok(result.statusCode === 200, 'a reset token can read /Users/me to finish the reset');
+
+    /* unknown address and wrong password are indistinguishable (both a plain 403),
+       and repeated failures lock the address the way /login does */
+    result = await request.post('/signin', {
+      resolveWithFullResponse: true, json: true, simple: false,
+      body: {email: 'nobody-here@example.com', password: 'whatever'}
+    });
+    t.ok(result.statusCode === 403 && !result.body?.error, 'signin with unknown email returns a plain 403 (not 404)');
+    result = await request.post('/signin', {
+      resolveWithFullResponse: true, json: true, simple: false,
+      body: {email: 'janedoe@gmail.com', password: 'wrong-password'}
+    });
+    t.ok(result.statusCode === 403 && !result.body?.error, 'signin with wrong password returns the same plain 403');
+    let locked = false;
+    for (let i = 0; i < 6; i++) {
+      result = await request.post('/signin', {
+        resolveWithFullResponse: true, json: true, simple: false,
+        body: {email: 'janedoe@gmail.com', password: 'wrong-password'}
+      });
+      if (result.statusCode === 403 && result.body?.error) locked = true;
+    }
+    t.ok(locked, 'signin locks the user after repeated failed attempts');
+    result = await request.post('/signin', {
+      resolveWithFullResponse: true, json: true, simple: false,
+      body: {email: 'janedoe@gmail.com', password: 'foobarbazzle'}
+    });
+    t.ok(result.statusCode === 403 && /Maximum login attempts/.test(result.body?.error),
+      'a locked user cannot sign in even with the correct password');
+    let unknownLocked = false;
+    for (let i = 0; i < 7; i++) {
+      result = await request.post('/signin', {
+        resolveWithFullResponse: true, json: true, simple: false,
+        body: {email: 'never-registered@example.com', password: 'wrong-password'}
+      });
+      if (result.statusCode === 403 && /Maximum login attempts/.test(result.body?.error)) unknownLocked = true;
+    }
+    t.ok(unknownLocked, 'signin locks a never-registered address after repeated failed attempts too');
+    result = signedIn;
     authUser = {bearer: result.body.jwt};
 
     /* new jwt works */

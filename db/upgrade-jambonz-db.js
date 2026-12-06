@@ -7,6 +7,12 @@ const {execSync} = require('child_process');
 const {version:desiredVersion} = require('../package.json');
 const logger = require('pino')();
 const fs = require('fs');
+const crypto = require('crypto');
+
+/* Credentials that the seed data created with fixed, publicly known values before 0.9.16. Any database created from
+   that seed data still accepts them unless someone removed them, so every upgrade removes them. */
+const KNOWN_SEED_TOKENS = ['1cf2f4f4-64c4-4249-9a3e-5bb4cb597c2a', '38700987-c7a4-4685-a5bb-af378f9734de'];
+const KNOWN_SEED_WEBHOOK_SECRET = 'wh_secret_cJqgtMDPzDhhnjmaJH6Mtk';
 
 logger.info(`upgrade-jambonz-db: desired version ${desiredVersion}`);
 
@@ -304,6 +310,7 @@ const doIt = async() => {
         }
       }
       if (errors === 0) await connection.execute(`UPDATE schema_version SET version = '${desiredVersion}'`);
+      await removeKnownSeedCredentials(connection);
       await connection.end();
       logger.info(`schema migration to ${desiredVersion} completed with ${errors} errors`);
       return;
@@ -321,6 +328,30 @@ const doIt = async() => {
   } catch (err) {
     logger.error({err}, 'Error seeding database');
     process.exit(1);
+  }
+};
+
+const removeKnownSeedCredentials = async(connection) => {
+  try {
+    const [keys] = await connection.query(
+      'SELECT api_key_sid, account_sid, service_provider_sid FROM api_keys WHERE token IN (?)', [KNOWN_SEED_TOKENS]);
+    for (const k of keys) {
+      await connection.execute('DELETE FROM api_keys WHERE api_key_sid = ?', [k.api_key_sid]);
+      const scope = k.account_sid ? 'account' : (k.service_provider_sid ? 'service_provider' : 'admin');
+      logger.warn({scope, account_sid: k.account_sid, service_provider_sid: k.service_provider_sid},
+        'removed an API key whose value is publicly known (seed data); an application using it needs a new key');
+    }
+    const [accounts] = await connection.execute(
+      'SELECT account_sid FROM accounts WHERE webhook_secret = ?', [KNOWN_SEED_WEBHOOK_SECRET]);
+    for (const a of accounts) {
+      await connection.execute('UPDATE accounts SET webhook_secret = ? WHERE account_sid = ?',
+        [`wh_secret_${crypto.randomBytes(13).toString('hex')}`, a.account_sid]);
+      logger.warn({account_sid: a.account_sid},
+        'replaced a webhook secret whose value is publicly known (seed data); applications verifying signatures need the new one');
+    }
+    if (!keys.length && !accounts.length) logger.info('no publicly known seed credentials found');
+  } catch (err) {
+    logger.error({err}, 'Error removing publicly known seed credentials: remove them by hand (see the security advisory)');
   }
 };
 

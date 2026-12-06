@@ -9,17 +9,17 @@ values
 
 -- create one service provider and account
 insert into api_keys (api_key_sid, token) 
-values ('3f35518f-5a0d-4c2e-90a5-2407bb3b36f0', '38700987-c7a4-4685-a5bb-af378f9734de');
+values ('3f35518f-5a0d-4c2e-90a5-2407bb3b36f0', INSERT(INSERT(INSERT(INSERT(LOWER(HEX(RANDOM_BYTES(16))), 9, 0, '-'), 14, 0, '-'), 19, 0, '-'), 24, 0, '-'));
 
 -- create one service provider and one account
 insert into service_providers (service_provider_sid, name) 
 values ('2708b1b3-2736-40ea-b502-c53d8396247f', 'default service provider');
 
 insert into accounts (account_sid, service_provider_sid, name, webhook_secret) 
-values ('9351f46a-678c-43f5-b8a6-d4eb58d131af','2708b1b3-2736-40ea-b502-c53d8396247f', 'default account', 'wh_secret_cJqgtMDPzDhhnjmaJH6Mtk');
+values ('9351f46a-678c-43f5-b8a6-d4eb58d131af','2708b1b3-2736-40ea-b502-c53d8396247f', 'default account', CONCAT('wh_secret_', LOWER(HEX(RANDOM_BYTES(13)))));
 
 insert into api_keys (api_key_sid, token, account_sid) 
-values ('09e92f3c-9d73-4303-b63f-3668574862ce', '1cf2f4f4-64c4-4249-9a3e-5bb4cb597c2a', '9351f46a-678c-43f5-b8a6-d4eb58d131af');
+values ('09e92f3c-9d73-4303-b63f-3668574862ce', INSERT(INSERT(INSERT(INSERT(LOWER(HEX(RANDOM_BYTES(16))), 9, 0, '-'), 14, 0, '-'), 19, 0, '-'), 24, 0, '-'), '9351f46a-678c-43f5-b8a6-d4eb58d131af');
 
 -- create two applications
 insert into webhooks(webhook_sid, url, method)
