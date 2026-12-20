@@ -36,6 +36,7 @@ Configuration is provided via environment variables:
 |JAMBONZ_RECORD_WS_USERNAME| recording websocket username|no|
 |JAMBONZ_RECORD_WS_PASSWORD| recording websocket password|no|
 |DISABLE_RATE_LIMITS| disable rate limiting|no
+|JAMBONES_BLOCK_PRIVATE_EGRESS| set to 1 to refuse customer-supplied URLs (app env schema fetch, S3-compatible bucket endpoint) that resolve to private, loopback or link-local addresses; recommended when the API is offered to untrusted tenants|no
 
 #### Database dependency
 A mysql database is used to store long-lived objects such as Accounts, Applications, etc. To create the database schema, use or review the scripts in the 'db' folder, particularly:

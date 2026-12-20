@@ -24,6 +24,7 @@ require('./system-information');
 require('./lcr-carriers-set-entries');
 require('./lcr-routes');
 require('./lcrs');
+require('./lcr-cross-tenant');
 require('./user-scope-escalation');
 require('./object-expansion');
 require('./tts-cache');
